@@ -4,7 +4,9 @@ namespace App\Http\Controllers;
 
 use App\Http\Requests\IndexHangoutRegistrationsRequest;
 use App\Http\Resources\HangoutRegistrationResource;
+use App\Models\HangoutRegistration;
 use App\Services\HangoutRegistrationService;
+use App\Services\MatService;
 use App\Services\PaintballGroupService;
 use App\Support\SimpleXlsx;
 use Illuminate\Http\JsonResponse;
@@ -20,6 +22,7 @@ class HangoutRegistrationController extends Controller
     public function __construct(
         private readonly HangoutRegistrationService $service,
         private readonly PaintballGroupService $paintball,
+        private readonly MatService $mats,
     ) {}
 
     /**
@@ -55,6 +58,126 @@ class HangoutRegistrationController extends Controller
         ], 'Hangout registrations retrieved successfully.');
     }
 
+    /** The mats sheet: a bold line per mat, then the people on it. */
+    private function matRows(): array
+    {
+        $plural = fn(int $n, string $one, string $many) => "{$n} " . ($n === 1 ? $one : $many);
+        $rows = [];
+        foreach ($this->mats->forAdmin()['mats'] as $mat) {
+            $mix = [
+                $plural($mat['glory_team'], 'Glory Team', 'Glory Team'),
+                $plural($mat['women'], 'woman', 'women'),
+                $plural($mat['men'], 'man', 'men'),
+            ];
+            if ($mat['children']) {
+                $mix[] = $plural($mat['children'], 'child', 'children');
+            }
+            $rows[] = ['values' => ["Mat {$mat['number']}", $plural($mat['size'], 'person', 'people') . ': ' . implode(', ', $mix)], 'bold' => true];
+            foreach ($mat['members'] as $member) {
+                $rows[] = [
+                    null, $member['full_name'], $member['gender'] ?? 'Not given', $member['child'] ? 'Child' : 'Adult',
+                    $member['glory_team'] ? 'Yes' : null, $member['parent'], $member['phone_number'],
+                ];
+            }
+        }
+
+        return $rows;
+    }
+
+    /**
+     * The columns for each registration (one row per adult), shared by the
+     * Excel sheet and the CSV so the two always match: lower-case headers,
+     * with name, email and mat first, then every other detail. Each is
+     * [header, type, width, value]. `$mats` is MatService::labels()['adult'].
+     */
+    private function registrationColumns(array $mats): array
+    {
+        return [
+            ['name', 'text', 28, fn(HangoutRegistration $r) => $r->full_name],
+            ['email', 'text', 32, fn(HangoutRegistration $r) => $r->email],
+            ['mat', 'text', 9, fn(HangoutRegistration $r) => $mats[$r->id] ?? null],
+            ['gender', 'text', 11, fn(HangoutRegistration $r) => $r->gender ?? 'Not given'],
+            ['phone_number', 'text', 17, fn(HangoutRegistration $r) => $r->phone_number],
+            ['whatsapp_number', 'text', 17, fn(HangoutRegistration $r) => $r->whatsapp_number],
+            ['game', 'text', 28, fn(HangoutRegistration $r) => $r->game],
+            ['game_price', 'money', 13, fn(HangoutRegistration $r) => $this->service->gamePrice($r->game, 'adult')],
+            ['meal', 'text', 18, fn(HangoutRegistration $r) => $r->menu ?? 'Not chosen yet'],
+            ['children', 'integer', 10, fn(HangoutRegistration $r) => $r->children->count()],
+            ['support_pledged', 'money', 16, fn(HangoutRegistration $r) => $r->support_amount !== null ? (float) $r->support_amount : null],
+            ['registered', 'date', 18, fn(HangoutRegistration $r) => $r->created_at],
+            ['last_updated', 'date', 18, fn(HangoutRegistration $r) => $r->updated_at],
+        ];
+    }
+
+    /** Spreadsheet column definitions from [header, type, width, value] columns. */
+    private static function sheetColumns(array $columns): array
+    {
+        return array_map(fn(array $column) => ['title' => $column[0], 'type' => $column[1], 'width' => $column[2]], $columns);
+    }
+
+    /**
+     * GET /api/admin/hangout/registrations/export/csv
+     *
+     * The registrations matching the same filters as a CSV, for a mail merge
+     * or a spreadsheet: one row per adult (children have no email of their
+     * own; the `children` column counts them), with the same columns as the
+     * Excel sheet, headers in lower case, starting `name`, `email`, `mat`.
+     * Anyone waiting is seated first. No byte-order mark, so mail-merge tools
+     * read the first header as `name`.
+     */
+    public function exportCsv(IndexHangoutRegistrationsRequest $request): Response
+    {
+        $columns = $this->registrationColumns($this->mats->labels()['adult']);
+        $out = fopen('php://temp', 'r+');
+        fputcsv($out, array_column($columns, 0), ',', '"', '');
+        foreach ($this->service->query($request->validated())->lazy(500) as $registration) {
+            fputcsv($out, array_map(fn(array $column) => self::csvValue($column[1], $column[3]($registration)), $columns), ',', '"', '');
+        }
+        rewind($out);
+        $csv = stream_get_contents($out);
+        fclose($out);
+
+        $filename = 'gccc-hangout-2026-registrations-' . now()->format('Y-m-d') . '.csv';
+
+        return response($csv, 200, [
+            'Content-Type'        => 'text/csv; charset=UTF-8',
+            'Content-Disposition' => "attachment; filename=\"{$filename}\"",
+            'Cache-Control'       => 'no-store',
+        ]);
+    }
+
+    /**
+     * A value as CSV text: times as "2026-11-28 10:00" (Lagos time), amounts
+     * as plain numbers (5000, 2500.5), nothing for an empty value, and text
+     * guarded against running as a formula (see csvCell()).
+     */
+    private static function csvValue(string $type, mixed $value): string
+    {
+        return match (true) {
+            $value === null      => '',
+            $type === 'date'     => $value->format('Y-m-d H:i'),
+            $type === 'money'    => rtrim(rtrim(number_format((float) $value, 2, '.', ''), '0'), '.'),
+            $type === 'integer'  => (string) $value,
+            default              => self::csvCell((string) $value),
+        };
+    }
+
+    /**
+     * A CSV cell that can't run as a formula when the file is opened in a
+     * spreadsheet: one starting with =, +, -, @, a tab or a return gets a
+     * leading apostrophe. Real names and emails don't start with these. A
+     * phone number (digits, spaces, +, -, brackets) can't run anything, so
+     * "+234 801 …" is left as it is.
+     */
+    private static function csvCell(string $value): string
+    {
+        if ($value === '' || preg_match('/^[0-9+\-\s()]+$/', $value)) {
+            return $value;
+        }
+
+        return str_contains("=+-@\t\r", $value[0]) ? "'{$value}" : $value;
+    }
+
     /** The paintball groups sheet: a bold line per group, then its members. */
     private function paintballRows(): array
     {
@@ -80,37 +203,27 @@ class HangoutRegistrationController extends Controller
      * GET /api/admin/hangout/registrations/export
      *
      * An Excel workbook for the registrations matching the same filters: the
-     * adults with their full details, the children they're bringing (with
-     * their parent's contact), then a summary sheet (all registrations) with
-     * the cost estimate at adult and children's prices, people and meals.
+     * adults with their full details and mat (the same columns as the CSV),
+     * the children they're bringing (with their mat and their parent's
+     * contact), the paintball groups and the mats, then a summary sheet (all
+     * registrations) with the cost estimate at adult and children's prices,
+     * people and meals. Headers are in lower case.
      */
     public function export(IndexHangoutRegistrationsRequest $request): Response
     {
         $filters = $request->validated();
         $registrations = fn() => $this->service->query($filters)->lazy(500);
+        $mats = $this->mats->labels();
+        $columns = $this->registrationColumns($mats['adult']);
 
-        $adults = function () use ($registrations) {
+        $adults = function () use ($registrations, $columns) {
             $number = 0;
             foreach ($registrations() as $registration) {
-                yield [
-                    ++$number,
-                    $registration->full_name,
-                    $registration->gender ?? 'Not given',
-                    $registration->email,
-                    $registration->phone_number,
-                    $registration->whatsapp_number,
-                    $registration->game,
-                    $this->service->gamePrice($registration->game, 'adult'),
-                    $registration->menu ?? 'Not chosen yet',
-                    $registration->children->count(),
-                    $registration->support_amount !== null ? (float) $registration->support_amount : null,
-                    $registration->created_at,
-                    $registration->updated_at,
-                ];
+                yield [++$number, ...array_map(fn(array $column) => $column[3]($registration), $columns)];
             }
         };
 
-        $children = function () use ($registrations) {
+        $children = function () use ($registrations, $mats) {
             $number = 0;
             foreach ($registrations() as $registration) {
                 foreach ($registration->children as $child) {
@@ -121,6 +234,7 @@ class HangoutRegistrationController extends Controller
                         $child->game,
                         $this->service->gamePrice($child->game, 'child'),
                         $child->menu,
+                        $mats['child'][$child->id] ?? null,
                         $registration->full_name,
                         $registration->phone_number,
                         $registration->email,
@@ -130,48 +244,44 @@ class HangoutRegistrationController extends Controller
         };
 
         $xlsx = (new SimpleXlsx())
-            ->addSheet('Registrations', [
-                ['title' => '#', 'type' => 'integer', 'width' => 6],
-                ['title' => 'Full name', 'type' => 'text', 'width' => 28],
-                ['title' => 'Gender', 'type' => 'text', 'width' => 11],
-                ['title' => 'Email', 'type' => 'text', 'width' => 32],
-                ['title' => 'Phone', 'type' => 'text', 'width' => 17],
-                ['title' => 'WhatsApp', 'type' => 'text', 'width' => 17],
-                ['title' => 'Game', 'type' => 'text', 'width' => 28],
-                ['title' => 'Game price (₦)', 'type' => 'money', 'width' => 15],
-                ['title' => 'Meal', 'type' => 'text', 'width' => 18],
-                ['title' => 'Children', 'type' => 'integer', 'width' => 10],
-                ['title' => 'Support pledged (₦)', 'type' => 'money', 'width' => 19],
-                ['title' => 'Registered', 'type' => 'date', 'width' => 19],
-                ['title' => 'Last updated', 'type' => 'date', 'width' => 19],
-            ], $adults())
+            ->addSheet('Registrations', self::sheetColumns([['#', 'integer', 6], ...$columns]), $adults())
             ->addSheet('Children', [
                 ['title' => '#', 'type' => 'integer', 'width' => 6],
-                ['title' => 'Child’s name', 'type' => 'text', 'width' => 28],
-                ['title' => 'Gender', 'type' => 'text', 'width' => 11],
-                ['title' => 'Game', 'type' => 'text', 'width' => 28],
-                ['title' => 'Game price (₦)', 'type' => 'money', 'width' => 15],
-                ['title' => 'Meal', 'type' => 'text', 'width' => 18],
-                ['title' => 'Parent or guardian', 'type' => 'text', 'width' => 28],
-                ['title' => 'Parent’s phone', 'type' => 'text', 'width' => 17],
-                ['title' => 'Parent’s email', 'type' => 'text', 'width' => 32],
+                ['title' => 'name', 'type' => 'text', 'width' => 28],
+                ['title' => 'gender', 'type' => 'text', 'width' => 11],
+                ['title' => 'game', 'type' => 'text', 'width' => 28],
+                ['title' => 'game_price', 'type' => 'money', 'width' => 13],
+                ['title' => 'meal', 'type' => 'text', 'width' => 18],
+                ['title' => 'mat', 'type' => 'text', 'width' => 9],
+                ['title' => 'parent_name', 'type' => 'text', 'width' => 28],
+                ['title' => 'parent_phone_number', 'type' => 'text', 'width' => 20],
+                ['title' => 'parent_email', 'type' => 'text', 'width' => 32],
             ], $children())
             ->addSheet('Paintball groups', [
-                ['title' => 'Group', 'type' => 'text', 'width' => 30],
-                ['title' => 'Name', 'type' => 'text', 'width' => 28],
-                ['title' => 'Gender', 'type' => 'text', 'width' => 11],
-                ['title' => 'Adult or child', 'type' => 'text', 'width' => 14],
-                ['title' => 'Parent (for a child)', 'type' => 'text', 'width' => 28],
-                ['title' => 'Phone', 'type' => 'text', 'width' => 17],
+                ['title' => 'group', 'type' => 'text', 'width' => 30],
+                ['title' => 'name', 'type' => 'text', 'width' => 28],
+                ['title' => 'gender', 'type' => 'text', 'width' => 11],
+                ['title' => 'adult_or_child', 'type' => 'text', 'width' => 15],
+                ['title' => 'parent', 'type' => 'text', 'width' => 28],
+                ['title' => 'phone_number', 'type' => 'text', 'width' => 17],
             ], $this->paintballRows())
+            ->addSheet('Mats', [
+                ['title' => 'mat', 'type' => 'text', 'width' => 46],
+                ['title' => 'name', 'type' => 'text', 'width' => 28],
+                ['title' => 'gender', 'type' => 'text', 'width' => 11],
+                ['title' => 'adult_or_child', 'type' => 'text', 'width' => 15],
+                ['title' => 'glory_team', 'type' => 'text', 'width' => 12],
+                ['title' => 'parent', 'type' => 'text', 'width' => 28],
+                ['title' => 'phone_number', 'type' => 'text', 'width' => 17],
+            ], $this->matRows())
             ->addSheet('Summary', [
-                ['title' => 'Item', 'type' => 'text', 'width' => 30],
-                ['title' => 'Adults', 'type' => 'integer', 'width' => 9],
-                ['title' => 'Children', 'type' => 'integer', 'width' => 10],
-                ['title' => 'Adult price (₦)', 'type' => 'money', 'width' => 15],
-                ['title' => 'Child price (₦)', 'type' => 'money', 'width' => 15],
-                ['title' => 'Total (₦)', 'type' => 'money', 'width' => 17],
-                ['title' => 'Notes', 'type' => 'text', 'width' => 90],
+                ['title' => 'item', 'type' => 'text', 'width' => 30],
+                ['title' => 'adults', 'type' => 'integer', 'width' => 9],
+                ['title' => 'children', 'type' => 'integer', 'width' => 10],
+                ['title' => 'adult_price', 'type' => 'money', 'width' => 15],
+                ['title' => 'child_price', 'type' => 'money', 'width' => 15],
+                ['title' => 'total', 'type' => 'money', 'width' => 17],
+                ['title' => 'notes', 'type' => 'text', 'width' => 90],
             ], $this->summaryRows($this->service->summary()))
             ->toString();
 

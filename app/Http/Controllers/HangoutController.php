@@ -6,6 +6,7 @@ use App\Http\Requests\LookupHangoutRegistrationRequest;
 use App\Http\Requests\StoreHangoutRegistrationRequest;
 use App\Models\HangoutRegistration;
 use App\Services\HangoutRegistrationService;
+use App\Services\MatService;
 use App\Services\PaintballGroupService;
 use Illuminate\Http\JsonResponse;
 use Symfony\Component\HttpFoundation\Response;
@@ -19,6 +20,7 @@ class HangoutController extends Controller
     public function __construct(
         private readonly HangoutRegistrationService $service,
         private readonly PaintballGroupService $paintball,
+        private readonly MatService $mats,
     ) {}
 
     /**
@@ -93,20 +95,21 @@ class HangoutController extends Controller
             );
         }
 
-        // The groups are read once for all the registrations found.
+        // The groups and mats are read once for all the registrations found.
         $groups = $this->paintball->groups();
+        $mats = $this->mats->mats();
 
         return $this->successResponse(
-            ['registrations' => $registrations->map(fn(HangoutRegistration $registration) => $this->details($registration, $groups))->all()],
+            ['registrations' => $registrations->map(fn(HangoutRegistration $registration) => $this->details($registration, $groups, $mats))->all()],
             $registrations->count() === 1 ? 'Registration found.' : 'Registrations found.',
         );
     }
 
     /**
-     * What a member sees of their own registration, including the paintball
-     * groups they (or their children) are in, with the names in each group.
+     * What a member sees of their own registration, including the mats and
+     * paintball groups they (or their children) are in, with the names in each.
      */
-    private function details(HangoutRegistration $registration, ?array $allGroups = null): array
+    private function details(HangoutRegistration $registration, ?array $allGroups = null, ?array $allMats = null): array
     {
         $groups = $this->paintball->forRegistration($registration, $allGroups);
 
@@ -130,6 +133,9 @@ class HangoutController extends Controller
                 'min_group_size' => $this->paintball->minGroupSize(),
                 'groups'         => $groups,
             ] : null,
+            // The mats they (and their children) sit on, with who else is
+            // there; they keep it. Null only until they're seated.
+            'mats'            => $this->mats->forRegistration($registration, $allMats),
         ];
     }
 }

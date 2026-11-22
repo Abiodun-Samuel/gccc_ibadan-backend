@@ -19,6 +19,7 @@ use App\Http\Controllers\UsherAttendanceController;
 use App\Enums\RoleEnum;
 use App\Http\Controllers\EventController;
 use App\Http\Controllers\HangoutController;
+use App\Http\Controllers\HangoutMatController;
 use App\Http\Controllers\HangoutPaintballController;
 use App\Http\Controllers\HangoutRegistrationController;
 use App\Http\Controllers\RedeemableItemController;
@@ -294,6 +295,8 @@ Route::middleware('auth:sanctum')->group(function () {
             Route::prefix('hangout')->name('hangout.')->group(function () {
                 Route::get('/registrations', [HangoutRegistrationController::class, 'index'])->name('registrations.index');
                 Route::get('/registrations/export', [HangoutRegistrationController::class, 'export'])->name('registrations.export');
+                // The mail-merge list: name, email and mat.
+                Route::get('/registrations/export/csv', [HangoutRegistrationController::class, 'exportCsv'])->name('registrations.export.csv');
 
                 // Paintball groups: move players, add, rename, remove or rearrange groups.
                 Route::prefix('paintball')->name('paintball.')->group(function () {
@@ -305,6 +308,16 @@ Route::middleware('auth:sanctum')->group(function () {
                         ->whereIn('kind', ['adult', 'child'])
                         ->whereNumber('id')
                         ->name('players.move');
+                });
+
+                // Mats: who sits where; move someone, or regroup everyone.
+                Route::prefix('mats')->name('mats.')->group(function () {
+                    Route::get('/', [HangoutMatController::class, 'index'])->name('index');
+                    Route::post('/regroup', [HangoutMatController::class, 'regroup'])->name('regroup');
+                    Route::patch('/people/{kind}/{id}', [HangoutMatController::class, 'move'])
+                        ->whereIn('kind', ['adult', 'child'])
+                        ->whereNumber('id')
+                        ->name('people.move');
                 });
             });
 

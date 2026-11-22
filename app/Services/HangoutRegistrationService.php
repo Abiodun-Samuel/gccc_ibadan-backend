@@ -144,20 +144,23 @@ class HangoutRegistrationService
     }
 
     /**
-     * Replaces the registration's children with the list the form sent. A
-     * child still on paintball keeps their paintball group: the form sends
-     * the whole list again, so they're matched by name.
+     * Replaces the registration's children with the list the form sent. The
+     * form sends the whole list again, so children are matched by name: each
+     * keeps their mat, and a child still on paintball keeps their group.
      */
     private function replaceChildren(HangoutRegistration $registration, array $children): void
     {
         $paintball = config('hangout.paintball.game', 'Paintball');
-        $groups = $registration->children()
-            ->where('game', $paintball)
-            ->whereNotNull('paintball_group_id')
-            ->get(['full_name', 'paintball_group_id'])
+        $byName = fn(string $column, ?callable $only = null) => $registration->children()
+            ->when($only !== null, fn($query) => $only($query))
+            ->whereNotNull($column)
+            ->orderBy('id')
+            ->get(['full_name', $column])
             ->groupBy(fn(HangoutRegistrationChild $child) => self::nameKey($child->full_name))
-            ->map(fn(Collection $same) => $same->pluck('paintball_group_id')->all())
+            ->map(fn(Collection $same) => $same->pluck($column)->all())
             ->all();
+        $groups = $byName('paintball_group_id', fn($query) => $query->where('game', $paintball));
+        $mats = $byName('mat_id');
 
         $registration->children()->delete();
         foreach ($children as $attributes) {
@@ -165,6 +168,9 @@ class HangoutRegistrationService
             $key = self::nameKey($child->full_name);
             if ($child->game === $paintball && !empty($groups[$key])) {
                 $child->paintball_group_id = array_shift($groups[$key]);
+            }
+            if (!empty($mats[$key])) {
+                $child->mat_id = array_shift($mats[$key]);
             }
             $child->save();
         }

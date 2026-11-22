@@ -95,6 +95,16 @@ return [
         ],
     ],
 
+    /*
+    | Mats. Everyone coming (adults, and the children sitting with them) is
+    | seated on a numbered mat holding at most `capacity` people, so new
+    | members get to know each other, with the Glory Team spread one to a
+    | mat. People keep their mat; only admins move them or regroup everyone.
+    */
+    'mats' => [
+        'capacity' => 5,
+    ],
+
     // Each person picks one meal; the name is what gets stored. The
     // frontend's list (src/components/hangout/hangoutMenus.js) adds the
     // "Menu 1" labels, dishes and photos, matched by these names.

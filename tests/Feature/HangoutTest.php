@@ -158,6 +158,11 @@ describe('public registration', function () {
                 'full_name' => 'Ada Obi', 'gender' => 'Female', 'email' => 'ada@example.com', 'phone_number' => '08012345678',
                 'whatsapp_number' => '08087654321', 'game' => 'Archery', 'menu' => 'Rice and Chicken', 'support_amount' => 5000,
                 'children' => [], 'paintball' => null,
+                // Everyone is seated on a mat as they register (see HangoutMatsTest).
+                'mats' => ['capacity' => 5, 'final' => false, 'mats' => [[
+                    'number' => 1, 'size' => 1,
+                    'members' => [['full_name' => 'Ada Obi', 'child' => false, 'yours' => true, 'glory_team' => false]],
+                ]]],
             ]);
 
         $saved = HangoutRegistration::sole();
@@ -626,7 +631,9 @@ describe('admin Excel export', function () {
 
         $sheet = $parts['xl/worksheets/sheet1.xml'];
         expect(substr_count($sheet, '<row '))->toBe(4) // header + Ada, Bola and the formula-looking name
-            ->and($sheet)->toContain('>Full name<')->toContain('>Gender<')->toContain('>Female<')->toContain('>Meal<')->toContain('>Game price (₦)<')
+            ->and($sheet)->toContain('>name<')->toContain('>email<')->toContain('>mat<')->toContain('>gender<')->toContain('>Female<')
+            ->toContain('>meal<')->toContain('>game_price<')->toContain('>support_pledged<')->toContain('>last_updated<')
+            ->not->toContain('>Full name<')
             ->toContain('>Ada Obi<')->toContain('>ada@example.com<')
             // Phone numbers keep their leading zero as text.
             ->toContain('<t xml:space="preserve">08033333333</t>')
@@ -639,7 +646,8 @@ describe('admin Excel export', function () {
         // The children of the filtered registrations, with their parent's contact.
         $children = $parts['xl/worksheets/sheet2.xml'];
         expect(substr_count($children, '<row '))->toBe(3)
-            ->and($children)->toContain('>Child’s name<')->toContain('>Parent or guardian<')
+            ->and($children)->toContain('>name<')->toContain('>mat<')->toContain('>parent_name<')->toContain('>parent_phone_number<')
+            ->not->toContain('>Child’s name<')
             ->toContain('>Tobi Obi<')->toContain('>Kids Power Bike<')->toContain('>Ada Obi<')
             ->toContain('<t xml:space="preserve">08033333333</t>')
             ->toContain('<v>500</v>'); // Tobi's horse ride at the children's price
@@ -647,7 +655,8 @@ describe('admin Excel export', function () {
         // The summary covers everyone. Game fees: Paintball ₦3,000 × 1, Archery ₦4,000 × 3
         // adults (Bola, Ada and the formula-looking name), Horse Riding ₦500 × 1 child, Kids
         // Power Bike ₦1,000 × 1 child = ₦16,500. Gate: ₦1,500 × 5 adults + ₦1,000 × 2 children.
-        expect($parts['xl/worksheets/sheet4.xml'])
+        expect($parts['xl/worksheets/sheet5.xml'])
+            ->toContain('>item<')->toContain('>adult_price<')->not->toContain('>Item<')
             ->toContain('>Game fees total<')->toContain('<v>16500</v>')
             ->toContain('>Gate fees total<')->toContain('<v>9500</v>')
             ->toContain('>Estimated total<')->toContain('<v>26000</v>')
