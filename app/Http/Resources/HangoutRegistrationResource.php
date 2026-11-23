@@ -20,7 +20,7 @@ class HangoutRegistrationResource extends JsonResource
             'menu'            => $this->menu,
             'support_amount'  => $this->support_amount !== null ? (float) $this->support_amount : null,
             'children'        => $this->whenLoaded('children', fn() => $this->children
-                ->map(fn($child) => $child->only(['full_name', 'gender', 'game', 'menu']))
+                ->map(fn($child) => $child->only(['id', 'full_name', 'gender', 'game', 'menu']))
                 ->values()
                 ->all()),
             'created_at'      => $this->created_at?->toISOString(),

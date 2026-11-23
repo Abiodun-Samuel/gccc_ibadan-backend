@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Http\Requests\IndexHangoutRegistrationsRequest;
 use App\Http\Resources\HangoutRegistrationResource;
 use App\Models\HangoutRegistration;
+use App\Models\HangoutRegistrationChild;
 use App\Services\HangoutRegistrationService;
 use App\Services\MatService;
 use App\Services\PaintballGroupService;
@@ -13,7 +14,8 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Response;
 
 /**
- * Admin side of the GCCC Hangout: who registered.
+ * Admin side of the GCCC Hangout: who registered, the downloads, and
+ * deleting a registration or one child on it.
  */
 class HangoutRegistrationController extends Controller
 {
@@ -56,6 +58,55 @@ class HangoutRegistrationController extends Controller
                 ],
             ],
         ], 'Hangout registrations retrieved successfully.');
+    }
+
+    /**
+     * DELETE /api/admin/hangout/registrations/{id}
+     *
+     * Deletes a registration and the children on it (they're registered
+     * under the adult). Their places on the mats and in the paintball groups
+     * are freed and no one else moves; a mat left empty goes the next time
+     * the mats are read. It can't be undone.
+     */
+    public function destroy(int $id): JsonResponse
+    {
+        $registration = HangoutRegistration::find($id);
+        if (!$registration) {
+            return $this->errorResponse('That registration has already been deleted. Refresh to see the latest registrations.', Response::HTTP_NOT_FOUND);
+        }
+
+        $children = $registration->children()->count();
+        $registration->delete(); // The children go with it (cascade).
+        $with = match ($children) {
+            0       => '',
+            1       => ' and their child',
+            default => " and their {$children} children",
+        };
+
+        return $this->successResponse(null, "Deleted {$registration->full_name}’s registration{$with}.");
+    }
+
+    /**
+     * DELETE /api/admin/hangout/registrations/{registration}/children/{child}
+     *
+     * Deletes one child from a registration. The adult and their other
+     * children stay, and the registration's "last updated" stays the
+     * member's own. A child's row is made again each time the parent updates,
+     * so an id from before an update is gone: 404, to refresh.
+     */
+    public function destroyChild(int $registration, int $child): JsonResponse
+    {
+        $found = HangoutRegistrationChild::query()
+            ->with('registration:id,full_name')
+            ->where('hangout_registration_id', $registration)
+            ->find($child);
+        if (!$found) {
+            return $this->errorResponse('That child isn’t on this registration any more. Refresh to see the latest registrations.', Response::HTTP_NOT_FOUND);
+        }
+
+        $found->delete();
+
+        return $this->successResponse(null, "Deleted {$found->full_name} from {$found->registration->full_name}’s registration.");
     }
 
     /** The mats sheet: a bold line per mat, then the people on it. */

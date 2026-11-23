@@ -22,6 +22,7 @@ use App\Http\Controllers\HangoutController;
 use App\Http\Controllers\HangoutMatController;
 use App\Http\Controllers\HangoutPaintballController;
 use App\Http\Controllers\HangoutRegistrationController;
+use App\Http\Controllers\HangoutSettingsController;
 use App\Http\Controllers\RedeemableItemController;
 use App\Http\Controllers\RegistrationController;
 use Illuminate\Support\Facades\Route;
@@ -293,10 +294,21 @@ Route::middleware('auth:sanctum')->group(function () {
             });
 
             Route::prefix('hangout')->name('hangout.')->group(function () {
+                // Registration switches: new registrations on/off, adding children on update on/off.
+                Route::get('/settings', [HangoutSettingsController::class, 'show'])->name('settings.show');
+                Route::patch('/settings', [HangoutSettingsController::class, 'update'])->name('settings.update');
+
                 Route::get('/registrations', [HangoutRegistrationController::class, 'index'])->name('registrations.index');
                 Route::get('/registrations/export', [HangoutRegistrationController::class, 'export'])->name('registrations.export');
-                // The mail-merge list: name, email and mat.
+                // The CSV: every field, starting name, email and mat (for a mail merge).
                 Route::get('/registrations/export/csv', [HangoutRegistrationController::class, 'exportCsv'])->name('registrations.export.csv');
+                // Delete one registration (the children on it go too), or just one child.
+                Route::delete('/registrations/{id}', [HangoutRegistrationController::class, 'destroy'])
+                    ->whereNumber('id')
+                    ->name('registrations.destroy');
+                Route::delete('/registrations/{registration}/children/{child}', [HangoutRegistrationController::class, 'destroyChild'])
+                    ->whereNumber(['registration', 'child'])
+                    ->name('registrations.children.destroy');
 
                 // Paintball groups: move players, add, rename, remove or rearrange groups.
                 Route::prefix('paintball')->name('paintball.')->group(function () {

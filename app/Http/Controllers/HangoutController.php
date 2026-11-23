@@ -46,7 +46,12 @@ class HangoutController extends Controller
         return $this->successResponse([
             'title'                  => config('hangout.title'),
             'starts_at'              => $this->service->startsAt()->toIso8601String(),
-            'registration_open'      => $this->service->isOpen(),
+            // New people can register (admins can close this early).
+            'registration_open'      => $this->service->acceptsNewRegistrations(),
+            // Those registered can still update theirs: until the hangout starts.
+            'updates_open'           => $this->service->isOpen(),
+            // Whether an update can add children (admins' switch).
+            'children_can_be_added'  => $this->service->childrenCanBeAdded(),
             'registration_closes_at' => $this->service->closesAt()->toIso8601String(),
             'registrations_count'    => HangoutRegistration::count(),
             'games'                  => $games,

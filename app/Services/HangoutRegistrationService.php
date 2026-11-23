@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\HangoutRegistration;
 use App\Models\HangoutRegistrationChild;
+use App\Models\HangoutSetting;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\UniqueConstraintViolationException;
@@ -21,6 +22,10 @@ class HangoutRegistrationService
 
     public const PHONE_MISMATCH = 'This email is already registered with a different phone number. Enter the phone number you registered with, or use “Update my registration”.';
 
+    public const NEW_CLOSED = 'Registration has closed, so we can’t take new registrations. If you’ve registered already, use “Update my registration” to find yours.';
+
+    public const CHILDREN_CLOSED = 'Adding children has closed. You can still change or remove the children on your registration.';
+
     /** The most registrations one phone-number search returns. */
     public const LOOKUP_LIMIT = 10;
 
@@ -36,9 +41,67 @@ class HangoutRegistrationService
         return $closes ? CarbonImmutable::parse($closes) : $this->startsAt();
     }
 
+    /**
+     * Registrations can still change: made or updated. Until the hangout
+     * starts (or the configured close); after that, nothing changes and the
+     * mats and groups are final.
+     */
     public function isOpen(): bool
     {
         return CarbonImmutable::now()->lt($this->closesAt());
+    }
+
+    /** New people can register: the admins' switch is on and registration hasn't closed. */
+    public function acceptsNewRegistrations(): bool
+    {
+        return $this->isOpen() && HangoutSetting::current()->new_registrations_open;
+    }
+
+    /** Members can add children when they update (admins' switch). A new registration can always bring them. */
+    public function childrenCanBeAdded(): bool
+    {
+        return HangoutSetting::current()->children_can_be_added;
+    }
+
+    /**
+     * The admins' switches, with whether registrations can still change at
+     * all (`updates_open`: false once the hangout starts, whatever the switches say).
+     */
+    public function settings(): array
+    {
+        $settings = HangoutSetting::current();
+
+        return [
+            'new_registrations_open' => $settings->new_registrations_open,
+            'children_can_be_added'  => $settings->children_can_be_added,
+            'updates_open'           => $this->isOpen(),
+            'closes_at'              => $this->closesAt()->toIso8601String(),
+            'updated_at'             => $settings->updated_at?->toIso8601String(),
+        ];
+    }
+
+    /**
+     * Admin: turn either switch on or off.
+     *
+     * @param array{new_registrations_open?: bool, children_can_be_added?: bool} $changes
+     * @return string what changed, to tell the admin
+     */
+    public function updateSettings(array $changes): string
+    {
+        HangoutSetting::current()->update($changes);
+
+        return implode(' ', array_filter([
+            match ($changes['new_registrations_open'] ?? null) {
+                true    => 'Registration is open again.',
+                false   => 'Registration is closed to new people. Those already registered can still update theirs.',
+                default => null,
+            },
+            match ($changes['children_can_be_added'] ?? null) {
+                true    => 'Members can add children when they update.',
+                false   => 'Members can no longer add children when they update.',
+                default => null,
+            },
+        ]));
     }
 
     /** @return array<int, string> every game, in display order */
@@ -103,9 +166,15 @@ class HangoutRegistrationService
      * `children`, when sent, replaces the children on the registration (an
      * empty list removes them all); left out, the saved children stay.
      *
+     * Admins can close registration to new people (an unknown email is
+     * turned down; updates still go through) and stop members adding
+     * children when they update: an update may then have no more children
+     * than it had, though they can still be changed or removed.
+     *
      * @return array{0: HangoutRegistration, 1: bool} the registration (with its children), and whether it was just created
      *
-     * @throws ValidationException when the email is taken and the phone doesn't match
+     * @throws ValidationException when the email is taken and the phone doesn't match, the email is new
+     *     and registration is closed to new people, or an update adds children once that has closed
      */
     public function register(array $data): array
     {
@@ -119,6 +188,9 @@ class HangoutRegistrationService
             $created = false;
 
             if (!$existing) {
+                if (!$this->acceptsNewRegistrations()) {
+                    throw ValidationException::withMessages(['email' => self::NEW_CLOSED]);
+                }
                 try {
                     $registration = HangoutRegistration::create($data);
                     $created = true;
@@ -131,6 +203,9 @@ class HangoutRegistrationService
             if (!$created) {
                 if (!$this->phoneMatches($existing, $proof)) {
                     throw ValidationException::withMessages(['phone_number' => self::PHONE_MISMATCH]);
+                }
+                if ($children !== null && count($children) > $existing->children()->count() && !$this->childrenCanBeAdded()) {
+                    throw ValidationException::withMessages(['children' => self::CHILDREN_CLOSED]);
                 }
                 $registration = $this->update($existing, $data);
             }
@@ -394,7 +469,8 @@ class HangoutRegistrationService
             'by_gender'         => $this->countsBy('gender', $this->genderNames()),
             'without_gender'    => HangoutRegistration::whereNull('gender')->count(),
             'estimate'          => $this->costEstimate($adults, $children),
-            'registration_open' => $this->isOpen(),
+            'registration_open' => $this->acceptsNewRegistrations(),
+            'updates_open'      => $this->isOpen(),
         ];
     }
 }
