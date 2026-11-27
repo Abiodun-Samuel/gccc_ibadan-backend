@@ -53,7 +53,7 @@ class PaintballGroupService
      * child, and whose registration they're on. Anyone still without a group
      * is given one first. Read fresh each time: nothing is kept between calls.
      *
-     * @return array<int, array{id: int, number: int, name: string, reference: ?string, motto: ?string, size: int, women: int, men: int, children: int, members: array<int, array>}>
+     * @return array<int, array{id: int, number: int, name: string, reference: ?string, motto: ?string, plays_at: ?string, size: int, women: int, men: int, children: int, members: array<int, array>}>
      */
     public function groups(): array
     {
@@ -177,7 +177,7 @@ class PaintballGroupService
             $attributes = $this->nextName(HangoutPaintballGroup::pluck('name')->all());
         }
 
-        return HangoutPaintballGroup::create(Arr::only($attributes, ['name', 'reference', 'motto']));
+        return HangoutPaintballGroup::create(Arr::only($attributes, ['name', 'reference', 'motto', 'plays_at']));
     }
 
     /**
@@ -274,6 +274,8 @@ class PaintballGroupService
                     'name'      => $group->name,
                     'reference' => $group->reference,
                     'motto'     => $group->motto,
+                    // When the group plays ("12:30"), set by admins on the day.
+                    'plays_at'  => $group->plays_at ? substr($group->plays_at, 0, 5) : null,
                     'size'      => count($list),
                     'women'     => count(array_filter($list, fn(array $m) => $m['gender'] === 'Female')),
                     'men'       => count(array_filter($list, fn(array $m) => $m['gender'] === 'Male')),

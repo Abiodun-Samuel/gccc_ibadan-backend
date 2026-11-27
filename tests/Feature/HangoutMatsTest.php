@@ -361,7 +361,7 @@ describe('admin mats', function () {
             ->and($data['mats'][0]['members'][1])->toMatchArray([
                 'kind' => 'child', 'full_name' => 'Child 0-1', 'child' => true, 'parent' => 'Person 0', 'phone_number' => '08090000000', 'glory_team' => false,
             ])
-            ->and(array_keys($data['mats'][0]['members'][0]))->toBe(['kind', 'id', 'full_name', 'gender', 'child', 'parent', 'phone_number', 'glory_team']);
+            ->and(array_keys($data['mats'][0]['members'][0]))->toBe(['kind', 'id', 'full_name', 'gender', 'child', 'parent', 'phone_number', 'glory_team', 'present']);
     });
 
     it('moves a parent with the children on their mat, leaving updated_at alone', function () {
@@ -528,9 +528,9 @@ describe('mats for members and exports', function () {
         // No byte-order mark, so the first header is exactly "name". Newest first, as the list is.
         // Standard CSV: a value with a space is quoted. Amounts are plain numbers; times are Lagos time.
         expect($response->getContent())->toBe(implode("\n", [
-            'name,email,mat,gender,phone_number,whatsapp_number,game,game_price,meal,children,support_pledged,registered,last_updated',
-            '"Chidi Okafor",chidi@example.com,"Mat 1",Female,08090000002,,Archery,2000,"Rice and Chicken",0,,"2026-11-01 12:02","2026-11-01 12:02"',
-            '"Ada Obi",ada@example.com,"Mat 1",Female,08090000000,,Archery,2000,"Rice and Chicken",2,,"2026-11-01 12:00","2026-11-01 12:00"',
+            'name,email,mat,gender,phone_number,whatsapp_number,game,game_price,meal,children,support_pledged,registered,last_updated,attended,attended_at,children_attended,feedback,played,children_played,served,children_served,support_received',
+            '"Chidi Okafor",chidi@example.com,"Mat 1",Female,08090000002,,Archery,2000,"Rice and Chicken",0,,"2026-11-01 12:02","2026-11-01 12:02",No,,0,,No,0,No,0,',
+            '"Ada Obi",ada@example.com,"Mat 1",Female,08090000000,,Archery,2000,"Rice and Chicken",2,,"2026-11-01 12:00","2026-11-01 12:00",No,,0,,No,0,No,0,',
         ]) . "\n");
     });
 

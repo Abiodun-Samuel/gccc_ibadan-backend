@@ -15,5 +15,6 @@ class HangoutPaintballGroup extends Model
         'name',
         'reference',
         'motto',
+        'plays_at', // the time the group plays ("12:30"), shown to its players
     ];
 }

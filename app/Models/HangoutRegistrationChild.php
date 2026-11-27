@@ -19,6 +19,14 @@ class HangoutRegistrationChild extends Model
         'menu',
     ];
 
+    // When an admin marked them present on the day, when they played their
+    // game and when they collected their meal; not fillable.
+    protected $casts = [
+        'attended_at' => 'datetime',
+        'played_at'   => 'datetime',
+        'served_at'   => 'datetime',
+    ];
+
     public function registration(): BelongsTo
     {
         return $this->belongsTo(HangoutRegistration::class, 'hangout_registration_id');

@@ -4,6 +4,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class HangoutRegistration extends Model
@@ -19,9 +20,24 @@ class HangoutRegistration extends Model
         'support_amount',
     ];
 
+    // Admins record `attended_at` (when they were marked present on the day),
+    // `played_at` (when they played their game), `served_at` (when they
+    // collected their meal), `support_received_at` (when their pledge came
+    // in) and `feedback` (what they said about the hangout); none is
+    // fillable, so the public registration form can't set them.
     protected $casts = [
-        'support_amount' => 'decimal:2',
+        'support_amount'      => 'decimal:2',
+        'support_received_at' => 'datetime',
+        'attended_at'         => 'datetime',
+        'played_at'           => 'datetime',
+        'served_at'           => 'datetime',
     ];
+
+    /** The mat they sit on ("Mat 7"); see App\Services\MatService. */
+    public function mat(): BelongsTo
+    {
+        return $this->belongsTo(HangoutMat::class, 'mat_id');
+    }
 
     /** The children this adult is bringing, in the order they were added. */
     public function children(): HasMany
@@ -70,6 +86,18 @@ class HangoutRegistration extends Model
             blank($value) => $query,
             $value === 'none' => $query->whereNull($column),
             default => $query->where($column, $value),
+        };
+    }
+
+    /**
+     * Scope: adults an admin marked present ('present'), or not yet ('absent').
+     */
+    public function scopeAttendance(Builder $query, ?string $attendance): Builder
+    {
+        return match ($attendance) {
+            'present' => $query->whereNotNull('attended_at'),
+            'absent'  => $query->whereNull('attended_at'),
+            default   => $query,
         };
     }
 

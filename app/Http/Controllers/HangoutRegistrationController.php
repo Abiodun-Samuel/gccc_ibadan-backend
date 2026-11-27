@@ -7,6 +7,7 @@ use App\Http\Resources\HangoutRegistrationResource;
 use App\Models\HangoutRegistration;
 use App\Models\HangoutRegistrationChild;
 use App\Services\HangoutRegistrationService;
+use App\Services\HangoutTickListService;
 use App\Services\MatService;
 use App\Services\PaintballGroupService;
 use App\Support\SimpleXlsx;
@@ -25,6 +26,7 @@ class HangoutRegistrationController extends Controller
         private readonly HangoutRegistrationService $service,
         private readonly PaintballGroupService $paintball,
         private readonly MatService $mats,
+        private readonly HangoutTickListService $lists,
     ) {}
 
     /**
@@ -127,7 +129,7 @@ class HangoutRegistrationController extends Controller
             foreach ($mat['members'] as $member) {
                 $rows[] = [
                     null, $member['full_name'], $member['gender'] ?? 'Not given', $member['child'] ? 'Child' : 'Adult',
-                    $member['glory_team'] ? 'Yes' : null, $member['parent'], $member['phone_number'],
+                    $member['glory_team'] ? 'Yes' : null, $member['parent'], $member['phone_number'], $member['present'] ? 'Yes' : null,
                 ];
             }
         }
@@ -138,8 +140,9 @@ class HangoutRegistrationController extends Controller
     /**
      * The columns for each registration (one row per adult), shared by the
      * Excel sheet and the CSV so the two always match: lower-case headers,
-     * with name, email and mat first, then every other detail. Each is
-     * [header, type, width, value]. `$mats` is MatService::labels()['adult'].
+     * with name, email and mat first, then every other detail, ending with
+     * attendance on the day and feedback. Each is [header, type, width,
+     * value]. `$mats` is MatService::labels()['adult'].
      */
     private function registrationColumns(array $mats): array
     {
@@ -157,6 +160,15 @@ class HangoutRegistrationController extends Controller
             ['support_pledged', 'money', 16, fn(HangoutRegistration $r) => $r->support_amount !== null ? (float) $r->support_amount : null],
             ['registered', 'date', 18, fn(HangoutRegistration $r) => $r->created_at],
             ['last_updated', 'date', 18, fn(HangoutRegistration $r) => $r->updated_at],
+            ['attended', 'text', 10, fn(HangoutRegistration $r) => $r->attended_at ? 'Yes' : 'No'],
+            ['attended_at', 'date', 18, fn(HangoutRegistration $r) => $r->attended_at],
+            ['children_attended', 'integer', 18, fn(HangoutRegistration $r) => $r->children->whereNotNull('attended_at')->count()],
+            ['feedback', 'text', 60, fn(HangoutRegistration $r) => $r->feedback],
+            ['played', 'text', 9, fn(HangoutRegistration $r) => $r->played_at ? 'Yes' : 'No'],
+            ['children_played', 'integer', 16, fn(HangoutRegistration $r) => $r->children->whereNotNull('played_at')->count()],
+            ['served', 'text', 9, fn(HangoutRegistration $r) => $r->served_at ? 'Yes' : 'No'],
+            ['children_served', 'integer', 16, fn(HangoutRegistration $r) => $r->children->whereNotNull('served_at')->count()],
+            ['support_received', 'text', 17, fn(HangoutRegistration $r) => $r->support_amount === null ? null : ($r->support_received_at ? 'Yes' : 'No')],
         ];
     }
 
@@ -258,7 +270,10 @@ class HangoutRegistrationController extends Controller
      * the children they're bringing (with their mat and their parent's
      * contact), the paintball groups and the mats, then a summary sheet (all
      * registrations) with the cost estimate at adult and children's prices,
-     * people and meals. Headers are in lower case.
+     * people and meals (and, on the day, the cost so far, meals served and
+     * pledges received), then printable lists of each game's players and
+     * each meal's people with a column to tick by hand. Headers are in lower
+     * case.
      */
     public function export(IndexHangoutRegistrationsRequest $request): Response
     {
@@ -289,6 +304,10 @@ class HangoutRegistrationController extends Controller
                         $registration->full_name,
                         $registration->phone_number,
                         $registration->email,
+                        $child->attended_at ? 'Yes' : 'No',
+                        $child->attended_at,
+                        $child->played_at ? 'Yes' : 'No',
+                        $child->served_at ? 'Yes' : 'No',
                     ];
                 }
             }
@@ -307,6 +326,10 @@ class HangoutRegistrationController extends Controller
                 ['title' => 'parent_name', 'type' => 'text', 'width' => 28],
                 ['title' => 'parent_phone_number', 'type' => 'text', 'width' => 20],
                 ['title' => 'parent_email', 'type' => 'text', 'width' => 32],
+                ['title' => 'attended', 'type' => 'text', 'width' => 10],
+                ['title' => 'attended_at', 'type' => 'date', 'width' => 18],
+                ['title' => 'played', 'type' => 'text', 'width' => 9],
+                ['title' => 'served', 'type' => 'text', 'width' => 9],
             ], $children())
             ->addSheet('Paintball groups', [
                 ['title' => 'group', 'type' => 'text', 'width' => 30],
@@ -324,6 +347,7 @@ class HangoutRegistrationController extends Controller
                 ['title' => 'glory_team', 'type' => 'text', 'width' => 12],
                 ['title' => 'parent', 'type' => 'text', 'width' => 28],
                 ['title' => 'phone_number', 'type' => 'text', 'width' => 17],
+                ['title' => 'present', 'type' => 'text', 'width' => 10],
             ], $this->matRows())
             ->addSheet('Summary', [
                 ['title' => 'item', 'type' => 'text', 'width' => 30],
@@ -334,6 +358,9 @@ class HangoutRegistrationController extends Controller
                 ['title' => 'total', 'type' => 'money', 'width' => 17],
                 ['title' => 'notes', 'type' => 'text', 'width' => 90],
             ], $this->summaryRows($this->service->summary()))
+            // Printable lists to tick off on paper if the network fails: each game's players, each meal's people.
+            ->addSheet('Games', self::tickColumns('game', 'played'), $this->tickRows('game', 'played_at', 'player', 'players', 'played'))
+            ->addSheet('Meals', self::tickColumns('meal', 'served'), $this->tickRows('menu', 'served_at', 'person', 'people', 'served'))
             ->toString();
 
         $filename = 'gccc-hangout-2026-registrations-' . now()->format('Y-m-d') . '.xlsx';
@@ -379,6 +406,11 @@ class HangoutRegistrationController extends Controller
 
         $rows[] = [];
         $rows[] = ['values' => ['People', $summary['adults'], $summary['children'], null, null, null, "{$summary['people']} in all."], 'bold' => true];
+        $attendance = $summary['attendance'];
+        $rows[] = [
+            'Marked present', $attendance['adults'], $attendance['children'], null, null, null,
+            "{$attendance['people']} of {$summary['people']} people. Feedback from {$attendance['feedback']} " . ($attendance['feedback'] === 1 ? 'adult.' : 'adults.'),
+        ];
 
         $rows[] = [];
         $rows[] = ['values' => ['Meals'], 'bold' => true];
@@ -396,6 +428,60 @@ class HangoutRegistrationController extends Controller
 
         $rows[] = [];
         $rows[] = ['values' => ['Support pledged', null, null, null, null, $summary['total_pledged'], "{$summary['pledges']} pledges."], 'bold' => true];
+        $received = $summary['support_received'];
+        $rows[] = ['Support received', null, null, null, null, $received['amount'], "{$received['count']} of {$summary['pledges']} pledges have come in."];
+
+        $rows[] = [];
+        $rows[] = ['values' => ['Meals served'], 'bold' => true];
+        foreach ($summary['meals_served'] as $menu => $count) {
+            $rows[] = [(string) $menu, null, null, null, null, null, "{$count} served."];
+        }
+
+        $soFar = $summary['cost_so_far'];
+        $rows[] = [];
+        $rows[] = ['values' => ['Cost so far (who played, who came)'], 'bold' => true];
+        foreach ($soFar['games'] as $game) {
+            $rows[] = [$game['game'], $game['adults'], $game['children'], null, null, $game['subtotal'], 'Played.'];
+        }
+        $rows[] = ['values' => ['Game fees so far', null, null, null, null, $soFar['games_total']], 'bold' => true];
+        $rows[] = ['values' => ['Gate fees so far', $soFar['gate']['adults'], $soFar['gate']['children'], null, null, $soFar['gate']['total'], 'Everyone marked present.'], 'bold' => true];
+        $rows[] = ['values' => ['Total so far', null, null, null, null, $soFar['total'], 'Game fees plus gate fees, so far.'], 'bold' => true];
+
+        return $rows;
+    }
+
+    /** A printable list's columns: the game (or meal), then each person, with a column to tick by hand. */
+    private static function tickColumns(string $what, string $done): array
+    {
+        return [
+            ['title' => $what, 'type' => 'text', 'width' => 34],
+            ['title' => 'name', 'type' => 'text', 'width' => 28],
+            ['title' => 'adult_or_child', 'type' => 'text', 'width' => 15],
+            ['title' => 'parent', 'type' => 'text', 'width' => 28],
+            ['title' => 'mat', 'type' => 'text', 'width' => 9],
+            ['title' => 'phone_number', 'type' => 'text', 'width' => 17],
+            ['title' => $done, 'type' => 'text', 'width' => 9],
+            ['title' => 'tick', 'type' => 'text', 'width' => 8],
+        ];
+    }
+
+    /**
+     * A printable list: a bold line per game (or meal) with how many and how
+     * many are ticked, then everyone on it by name, "Yes" for those already
+     * ticked, and an empty column to tick by hand.
+     */
+    private function tickRows(string $field, string $mark, string $one, string $many, string $done): array
+    {
+        $rows = [];
+        foreach ($this->lists->everyone($field) as $value => $list) {
+            $rows[] = ['values' => [(string) $value, "{$list['total']} " . ($list['total'] === 1 ? $one : $many) . ", {$list['done']} {$done}"], 'bold' => true];
+            foreach ($list['people'] as $person) {
+                $rows[] = [
+                    null, $person['full_name'], $person['child'] ? 'Child' : 'Adult', $person['parent'], $person['mat'], $person['phone_number'],
+                    $person[$mark] ? 'Yes' : null, null,
+                ];
+            }
+        }
 
         return $rows;
     }

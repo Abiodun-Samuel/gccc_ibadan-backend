@@ -151,7 +151,8 @@ class MatService
      * all, and each mat with its people. Each person has their kind and id
      * (to move them), name, gender, whether they're a child, their parent's
      * name (for a child), the registration's phone number (the parent's, for
-     * a child) and whether they're Glory Team.
+     * a child), whether they're Glory Team and whether they've been marked
+     * present (with how many are present on each mat, and in all).
      */
     public function forAdmin(): array
     {
@@ -163,7 +164,10 @@ class MatService
             'capacity'   => $this->capacity(),
             'people'     => array_sum(array_column($mats, 'size')),
             'glory_team' => array_sum(array_column($mats, 'glory_team')),
+            // Who has been marked present, in all and on each mat.
+            'present'    => array_sum(array_map(fn(array $mat) => count(array_filter($mat['members'], fn(array $m) => $m['present'])), $mats)),
             'mats'       => array_map(fn(array $mat) => array_merge($mat, [
+                'present' => count(array_filter($mat['members'], fn(array $m) => $m['present'])),
                 'members' => array_map(fn(array $member) => [
                     'kind'         => $member['kind'],
                     'id'           => $member['id'],
@@ -173,6 +177,7 @@ class MatService
                     'parent'       => $member['child'] ? $contacts->get($member['registration_id'])?->full_name : null,
                     'phone_number' => $contacts->get($member['registration_id'])?->phone_number,
                     'glory_team'   => $member['glory_team'],
+                    'present'      => $member['present'],
                 ], $mat['members']),
             ]), $mats),
         ];
@@ -394,7 +399,7 @@ class MatService
         $adults = HangoutRegistration::query()
             ->orderBy('created_at')
             ->orderBy('id')
-            ->get(['id', 'full_name', 'gender', 'email', 'phone_number', 'mat_id', 'created_at']);
+            ->get(['id', 'full_name', 'gender', 'email', 'phone_number', 'mat_id', 'attended_at', 'created_at']);
         $glory = $this->gloryTeamIds($adults);
 
         $position = [];
@@ -404,18 +409,18 @@ class MatService
             $people[] = [
                 'kind' => 'adult', 'id' => $adult->id, 'full_name' => $adult->full_name, 'gender' => $adult->gender, 'child' => false,
                 'registration_id' => $adult->id, 'glory_team' => isset($glory[$adult->id]), 'mat_id' => $adult->mat_id,
-                'order' => [$index, 0, $adult->id],
+                'present' => $adult->attended_at !== null, 'order' => [$index, 0, $adult->id],
             ];
         }
 
         $children = HangoutRegistrationChild::query()
             ->orderBy('id')
-            ->get(['id', 'hangout_registration_id', 'full_name', 'gender', 'mat_id']);
+            ->get(['id', 'hangout_registration_id', 'full_name', 'gender', 'mat_id', 'attended_at']);
         foreach ($children as $child) {
             $people[] = [
                 'kind' => 'child', 'id' => $child->id, 'full_name' => $child->full_name, 'gender' => $child->gender, 'child' => true,
                 'registration_id' => $child->hangout_registration_id, 'glory_team' => false, 'mat_id' => $child->mat_id,
-                'order' => [$position[$child->hangout_registration_id] ?? PHP_INT_MAX, 1, $child->id],
+                'present' => $child->attended_at !== null, 'order' => [$position[$child->hangout_registration_id] ?? PHP_INT_MAX, 1, $child->id],
             ];
         }
 

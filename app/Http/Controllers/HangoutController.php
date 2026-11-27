@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Http\Requests\LookupHangoutRegistrationRequest;
 use App\Http\Requests\StoreHangoutRegistrationRequest;
+use App\Http\Requests\SubmitHangoutFeedbackRequest;
 use App\Models\HangoutRegistration;
 use App\Services\HangoutRegistrationService;
 use App\Services\MatService;
@@ -108,6 +109,34 @@ class HangoutController extends Controller
             ['registrations' => $registrations->map(fn(HangoutRegistration $registration) => $this->details($registration, $groups, $mats))->all()],
             $registrations->count() === 1 ? 'Registration found.' : 'Registrations found.',
         );
+    }
+
+    /**
+     * POST /api/hangout/feedback
+     *
+     * A member's feedback on the day, once the hangout has started, from the
+     * email and phone number they registered with. It's the same feedback
+     * admins see and can type in: the latest replaces what was there.
+     */
+    public function feedback(SubmitHangoutFeedbackRequest $request): JsonResponse
+    {
+        if ($this->service->isOpen()) {
+            return $this->errorResponse('Feedback opens when the hangout starts. See you there!', Response::HTTP_UNPROCESSABLE_ENTITY);
+        }
+
+        $registration = HangoutRegistration::where('email', $request->validated('email'))->first();
+        if (!$registration || !$this->service->phoneMatches($registration, $request->validated('phone_number'))) {
+            return $this->errorResponse(
+                'We couldn’t find a registration with that email and phone number. Use the ones you registered with.',
+                Response::HTTP_NOT_FOUND,
+            );
+        }
+
+        $registration->feedback = $request->feedback();
+        // The member's "last updated" is about their registration, not this.
+        HangoutRegistration::withoutTimestamps(fn() => $registration->save());
+
+        return $this->successResponse(null, 'Thank you for telling us about your day!');
     }
 
     /**

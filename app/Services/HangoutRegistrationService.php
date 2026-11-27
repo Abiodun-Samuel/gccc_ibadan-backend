@@ -18,7 +18,7 @@ class HangoutRegistrationService
     /** Optional fields: left empty on an update, they keep their saved value. */
     private const KEEP_WHEN_EMPTY = ['whatsapp_number', 'support_amount'];
 
-    public const SORTABLE = ['created_at', 'updated_at', 'full_name', 'gender', 'email', 'game', 'menu', 'support_amount'];
+    public const SORTABLE = ['created_at', 'updated_at', 'full_name', 'gender', 'email', 'game', 'menu', 'support_amount', 'attended_at'];
 
     public const PHONE_MISMATCH = 'This email is already registered with a different phone number. Enter the phone number you registered with, or use “Update my registration”.';
 
@@ -221,7 +221,9 @@ class HangoutRegistrationService
     /**
      * Replaces the registration's children with the list the form sent. The
      * form sends the whole list again, so children are matched by name: each
-     * keeps their mat, and a child still on paintball keeps their group.
+     * keeps their mat and whether they were marked present, a child still on
+     * paintball keeps their group, and one still on the same game (or meal)
+     * keeps having played it (or been served).
      */
     private function replaceChildren(HangoutRegistration $registration, array $children): void
     {
@@ -236,6 +238,17 @@ class HangoutRegistrationService
             ->all();
         $groups = $byName('paintball_group_id', fn($query) => $query->where('game', $paintball));
         $mats = $byName('mat_id');
+        $attended = $byName('attended_at');
+        // Played only counts for the same game, and served for the same meal.
+        $ticked = fn(string $column, string $by) => $registration->children()
+            ->whereNotNull($column)
+            ->orderBy('id')
+            ->get(['full_name', $by, $column])
+            ->groupBy(fn(HangoutRegistrationChild $child) => self::nameKey($child->full_name) . "\n" . $child->{$by})
+            ->map(fn(Collection $same) => $same->pluck($column)->all())
+            ->all();
+        $played = $ticked('played_at', 'game');
+        $served = $ticked('served_at', 'menu');
 
         $registration->children()->delete();
         foreach ($children as $attributes) {
@@ -246,6 +259,15 @@ class HangoutRegistrationService
             }
             if (!empty($mats[$key])) {
                 $child->mat_id = array_shift($mats[$key]);
+            }
+            if (!empty($attended[$key])) {
+                $child->attended_at = array_shift($attended[$key]);
+            }
+            if (!empty($played["{$key}\n{$child->game}"])) {
+                $child->played_at = array_shift($played["{$key}\n{$child->game}"]);
+            }
+            if (!empty($served["{$key}\n{$child->menu}"])) {
+                $child->served_at = array_shift($served["{$key}\n{$child->menu}"]);
             }
             $child->save();
         }
@@ -301,9 +323,10 @@ class HangoutRegistrationService
         }
 
         $registration->fill($data);
-        // A member keeps their paintball group unless they switch game.
+        // A member keeps their paintball group, and having played, unless they switch game.
         if ($registration->isDirty('game')) {
             $registration->paintball_group_id = null;
+            $registration->played_at = null;
         }
         // Touch the row even when nothing changed, so admins see it was resubmitted.
         $registration->isDirty() ? $registration->save() : $registration->touch();
@@ -322,15 +345,17 @@ class HangoutRegistrationService
         $direction = ($filters['direction'] ?? 'desc') === 'asc' ? 'asc' : 'desc';
 
         $query = HangoutRegistration::query()
-            ->with('children')
+            ->with(['children', 'mat'])
             ->search($filters['search'] ?? null)
             ->support($filters['support'] ?? null)
             ->menu($filters['menu'] ?? null)
             ->gender($filters['gender'] ?? null)
+            ->attendance($filters['attendance'] ?? null)
             ->when($filters['game'] ?? null, fn(Builder $q, string $game) => $q->where('game', $game));
 
-        // Registrations without a pledge (or a meal, or a gender) go last whichever way they're sorted.
-        if (in_array($sort, ['support_amount', 'menu', 'gender'], true)) {
+        // Registrations without a pledge (or a meal, a gender, or a mark as
+        // present) go last whichever way they're sorted.
+        if (in_array($sort, ['support_amount', 'menu', 'gender', 'attended_at'], true)) {
             $query->orderByRaw("{$sort} IS NULL");
         }
 
@@ -448,15 +473,95 @@ class HangoutRegistrationService
     }
 
     /**
+     * What the day has cost so far at Agodi's prices: the games people have
+     * played (adults and children each at their own price) and the gate fee
+     * for everyone marked present. Admin only.
+     *
+     * @return array{games: array<int, array{game: string, adults: int, children: int, subtotal: float}>, games_total: float, gate: array{adults: int, children: int, total: float}, total: float}
+     */
+    public function costSoFar(): array
+    {
+        $tally = fn(Builder $query) => $query
+            ->whereNotNull('played_at')
+            ->selectRaw('game as name, COUNT(*) as aggregate')
+            ->groupBy('game')
+            ->pluck('aggregate', 'name');
+        $adults = $tally(HangoutRegistration::query());
+        $children = $tally(HangoutRegistrationChild::query());
+
+        $games = $adults->keys()->merge($children->keys())->unique()->values()
+            ->map(function (string $game) use ($adults, $children) {
+                $a = (int) ($adults[$game] ?? 0);
+                $c = (int) ($children[$game] ?? 0);
+
+                return [
+                    'game'     => $game,
+                    'adults'   => $a,
+                    'children' => $c,
+                    'subtotal' => round(($this->gamePrice($game, 'adult') ?? 0) * $a + ($this->gamePrice($game, 'child') ?? 0) * $c, 2),
+                ];
+            })
+            ->all();
+
+        $entry = config('hangout.entry_fee', []);
+        $present = $this->attendance();
+        $gate = round((self::priceFor($entry, 'adult') ?? 0) * $present['adults'] + (self::priceFor($entry, 'child') ?? 0) * $present['children'], 2);
+        $gamesTotal = round(array_sum(array_column($games, 'subtotal')), 2);
+
+        return [
+            'games'       => $games,
+            'games_total' => $gamesTotal,
+            'gate'        => ['adults' => $present['adults'], 'children' => $present['children'], 'total' => $gate],
+            'total'       => round($gamesTotal + $gate, 2),
+        ];
+    }
+
+    /**
+     * Who has been marked present so far, adults and children, and how many
+     * adults have feedback. Admin only.
+     *
+     * @return array{adults: int, children: int, people: int, feedback: int}
+     */
+    public function attendance(): array
+    {
+        $adults = HangoutRegistration::whereNotNull('attended_at')->count();
+        $children = HangoutRegistrationChild::whereNotNull('attended_at')->count();
+
+        return [
+            'adults'   => $adults,
+            'children' => $children,
+            'people'   => $adults + $children,
+            'feedback' => HangoutRegistration::whereNotNull('feedback')->count(),
+        ];
+    }
+
+    /**
      * Totals across every registration, for the admin overview. `total` is
      * the number of registrations (one per adult); `people` adds the children.
+     * `attendance` is who has been marked present.
      */
     public function summary(): array
     {
         $adults = HangoutRegistration::count();
         $children = HangoutRegistrationChild::count();
 
+        $served = fn(Builder $query) => $query->whereNotNull('served_at')->selectRaw('menu as name, COUNT(*) as aggregate')->groupBy('menu')->pluck('aggregate', 'name');
+        $servedAdults = $served(HangoutRegistration::query());
+        $servedChildren = $served(HangoutRegistrationChild::query());
+
         return [
+            'attendance'        => $this->attendance(),
+            // How many of each meal have been collected (adults and children).
+            'meals_served'      => collect($this->menuNames())->merge($servedAdults->keys())->merge($servedChildren->keys())->unique()
+                ->mapWithKeys(fn(string $menu) => [$menu => (int) ($servedAdults[$menu] ?? 0) + (int) ($servedChildren[$menu] ?? 0)])
+                ->all(),
+            // The pledges that have come in.
+            'support_received'  => [
+                'count'  => HangoutRegistration::whereNotNull('support_received_at')->count(),
+                'amount' => round((float) HangoutRegistration::whereNotNull('support_received_at')->sum('support_amount'), 2),
+            ],
+            'cost_so_far'       => $this->costSoFar(),
+            'children_only_games' => $this->childrenOnlyGames(),
             'total'             => $adults,
             'adults'            => $adults,
             'children'          => $children,

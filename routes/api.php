@@ -18,7 +18,9 @@ use App\Http\Controllers\UserController;
 use App\Http\Controllers\UsherAttendanceController;
 use App\Enums\RoleEnum;
 use App\Http\Controllers\EventController;
+use App\Http\Controllers\HangoutAttendanceController;
 use App\Http\Controllers\HangoutController;
+use App\Http\Controllers\HangoutGameController;
 use App\Http\Controllers\HangoutMatController;
 use App\Http\Controllers\HangoutPaintballController;
 use App\Http\Controllers\HangoutRegistrationController;
@@ -66,6 +68,10 @@ Route::middleware('guest')->group(function () {
         Route::post('/registrations/lookup', [HangoutController::class, 'lookup'])
             ->middleware('throttle:10,1')
             ->name('lookup');
+        // A member's feedback, once the hangout has started.
+        Route::post('/feedback', [HangoutController::class, 'feedback'])
+            ->middleware('throttle:10,1')
+            ->name('feedback');
     });
 
     // Guest First Timer Registration
@@ -309,6 +315,44 @@ Route::middleware('auth:sanctum')->group(function () {
                 Route::delete('/registrations/{registration}/children/{child}', [HangoutRegistrationController::class, 'destroyChild'])
                     ->whereNumber(['registration', 'child'])
                     ->name('registrations.children.destroy');
+
+                // On the day: mark an adult (optionally with their children) or one child present,
+                // and save what an adult said about the hangout.
+                Route::patch('/registrations/{id}/attendance', [HangoutAttendanceController::class, 'registration'])
+                    ->whereNumber('id')
+                    ->name('registrations.attendance');
+                Route::patch('/registrations/{registration}/children/{child}/attendance', [HangoutAttendanceController::class, 'child'])
+                    ->whereNumber(['registration', 'child'])
+                    ->name('registrations.children.attendance');
+                Route::patch('/registrations/{id}/feedback', [HangoutAttendanceController::class, 'feedback'])
+                    ->whereNumber('id')
+                    ->name('registrations.feedback');
+
+                // On the day: each game's players and each meal's people (adults and children),
+                // ticked off as they play or collect it; and changing someone's game or meal.
+                Route::prefix('games')->name('games.')->group(function () {
+                    Route::get('/players', [HangoutGameController::class, 'players'])->name('players.index');
+                    Route::patch('/players/{kind}/{id}', [HangoutGameController::class, 'played'])
+                        ->whereIn('kind', ['adult', 'child'])
+                        ->whereNumber('id')
+                        ->name('players.played');
+                });
+                Route::prefix('meals')->name('meals.')->group(function () {
+                    Route::get('/people', [HangoutGameController::class, 'diners'])->name('people.index');
+                    Route::patch('/people/{kind}/{id}', [HangoutGameController::class, 'served'])
+                        ->whereIn('kind', ['adult', 'child'])
+                        ->whereNumber('id')
+                        ->name('people.served');
+                });
+                Route::patch('/people/{kind}/{id}', [HangoutGameController::class, 'change'])
+                    ->whereIn('kind', ['adult', 'child'])
+                    ->whereNumber('id')
+                    ->name('people.change');
+
+                // A pledge came in (or not).
+                Route::patch('/registrations/{id}/support', [HangoutAttendanceController::class, 'support'])
+                    ->whereNumber('id')
+                    ->name('registrations.support');
 
                 // Paintball groups: move players, add, rename, remove or rearrange groups.
                 Route::prefix('paintball')->name('paintball.')->group(function () {

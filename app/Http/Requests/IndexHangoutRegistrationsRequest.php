@@ -21,6 +21,7 @@ class IndexHangoutRegistrationsRequest extends FormRequest
             'menu'      => ['nullable', 'string', 'max:100'], // a meal, or 'none'
             'gender'    => ['nullable', 'string', 'max:10'], // a gender, or 'none'
             'support'   => ['nullable', Rule::in(['with', 'without'])],
+            'attendance' => ['nullable', Rule::in(['present', 'absent'])],
             'sort'      => ['nullable', Rule::in(HangoutRegistrationService::SORTABLE)],
             'direction' => ['nullable', Rule::in(['asc', 'desc'])],
             'per_page'  => ['nullable', 'integer', 'min:1', 'max:100'],

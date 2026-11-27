@@ -19,8 +19,23 @@ class HangoutRegistrationResource extends JsonResource
             'game'            => $this->game,
             'menu'            => $this->menu,
             'support_amount'  => $this->support_amount !== null ? (float) $this->support_amount : null,
+            // When their pledge came in (null until an admin marks it).
+            'support_received_at' => $this->support_received_at?->toISOString(),
+            // Their mat ("Mat 7"), when it's loaded.
+            'mat'             => $this->whenLoaded('mat', fn() => $this->mat ? "Mat {$this->mat->number}" : null, null),
+            // On the day (null until then): when an admin marked them present,
+            // when they played their game and collected their meal, and what
+            // they said about the hangout. Admin only.
+            'attended_at'     => $this->attended_at?->toISOString(),
+            'played_at'       => $this->played_at?->toISOString(),
+            'served_at'       => $this->served_at?->toISOString(),
+            'feedback'        => $this->feedback,
             'children'        => $this->whenLoaded('children', fn() => $this->children
-                ->map(fn($child) => $child->only(['id', 'full_name', 'gender', 'game', 'menu']))
+                ->map(fn($child) => $child->only(['id', 'full_name', 'gender', 'game', 'menu']) + [
+                    'attended_at' => $child->attended_at?->toISOString(),
+                    'played_at'   => $child->played_at?->toISOString(),
+                    'served_at'   => $child->served_at?->toISOString(),
+                ])
                 ->values()
                 ->all()),
             'created_at'      => $this->created_at?->toISOString(),

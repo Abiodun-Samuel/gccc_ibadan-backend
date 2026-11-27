@@ -14,6 +14,8 @@ class MailController extends Controller
     protected $mailService;
     protected $userService;
     private const BATCH_SIZE = 50;
+    /** Seconds a bulk send may take (see allowTimeToSend()). */
+    private const SEND_TIME_LIMIT = 300;
 
     public function __construct(MailService $mailService, UserService $userService)
     {
@@ -21,6 +23,15 @@ class MailController extends Controller
         $this->userService = $userService;
     }
 
+    /**
+     * POST /api/admin/mail/bulk
+     *
+     * Sends a template email to the chosen members (`user_ids`) or a list of
+     * addresses (`emails`). Each person gets their own email, with only their
+     * address in "To", so nobody sees who else it went to. Recipients are
+     * worked through in batches of BATCH_SIZE; `failures` lists, per batch,
+     * who couldn't be emailed and why (a 207 when anyone failed).
+     */
     public function sendBulkMail(SendBulkMailRequest $request): JsonResponse
     {
         try {
@@ -35,6 +46,8 @@ class MailController extends Controller
                 );
             }
 
+            $this->allowTimeToSend();
+
             $totalUsers    = count($recipients);
             $batches       = array_chunk($recipients, self::BATCH_SIZE);
             $batchCount    = count($batches);
@@ -44,7 +57,7 @@ class MailController extends Controller
 
             foreach ($batches as $batchIndex => $batch) {
                 try {
-                    $this->mailService->sendTemplateBatch(
+                    $result = $this->mailService->sendTemplateBatch(
                         templateId: $validated['template_id'],
                         recipients: $batch,
                         ccRecipients: $validated['cc_recipients']  ?? [],
@@ -52,7 +65,17 @@ class MailController extends Controller
                         useMergeInfo: (bool) ($validated['use_merge_info'] ?? false),
                     );
 
-                    $successCount += count($batch);
+                    $successCount += $result['sent'];
+                    $failureCount += count($result['failed']);
+
+                    if (!empty($result['failed'])) {
+                        $failedBatches[] = [
+                            'batch'      => $batchIndex + 1,
+                            'recipients' => count($result['failed']),
+                            'emails'     => array_column($result['failed'], 'email'),
+                            'error'      => $result['failed'][0]['error'],
+                        ];
+                    }
                 } catch (\Exception $e) {
                     $failureCount += count($batch);
 
@@ -87,6 +110,20 @@ class MailController extends Controller
             );
         }
     }
+    /**
+     * One request per person takes longer than one per batch of 50 did, so a
+     * long list mustn't be cut off by PHP's time limit (30 seconds by
+     * default). The limit is only ever raised, to SEND_TIME_LIMIT: a process
+     * with no limit (0, as on the command line) keeps none.
+     */
+    private function allowTimeToSend(): void
+    {
+        $limit = (int) ini_get('max_execution_time');
+        if ($limit > 0 && $limit < self::SEND_TIME_LIMIT && function_exists('set_time_limit')) {
+            @set_time_limit(self::SEND_TIME_LIMIT);
+        }
+    }
+
     /**
      * Resolve the final list of recipients for a bulk send.
      *
